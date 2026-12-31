@@ -1,0 +1,263 @@
+"""Sing a MuseScore score: one MP3 per voice, that voice in front of the others.
+
+usage: python engine/sing.py SCORE.mscz OUTDIR [--check] [--natural]
+
+By default the written pitches are sung exactly. --natural lets the voice shape the pitch,
+which sounds livelier but gets some notes wrong, especially low ones.
+"""
+import copy, json, re, subprocess, sys, wave
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+import numpy as np
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+APP = ROOT / "tools/ou/current"
+CLI = APP / "OpenUtau.Cli.exe"
+SINGER = APP / "Singers/Chiaki"
+PHONEMIZER = "OpenUtau.Core.DiffSinger.DiffSingerARPAPlusEnglishPhonemizer"
+MUSESCORE = Path(r"C:\Program Files\MuseScore 4\bin\MuseScore4.exe")
+TPQ = 480                # ticks per quarter note
+LEAD_IN = 4 * TPQ        # silence before bar 1
+BACKGROUND = 0.3         # level of the other voices
+# Per voice, by MusicXML instrument sound: (gender curve, octave shift)
+VOICES = {"voice.tenor": (42, -1), "voice.bass": (100, 0)}
+SPELLING = {"dm": "dm[d ah m]", "dt": "dt[d ah t]", "hoo": "who", "ba": "ba[b aa]"}
+DYNAMICS = {"pp": 0.4, "p": 0.55, "mp": 0.7, "mf": 0.85, "f": 1.0, "ff": 1.15}
+STEP = dict(C=0, D=2, E=4, F=5, G=7, A=9, B=11)
+
+
+def read_score(path):
+    """Return (parts, tempos, fermatas). Times are in ticks from bar 1."""
+    root = ET.parse(path).getroot()
+    measures = {p.get("id"): p.findall("measure") for p in root.findall("part")}
+    walked, lengths = {}, []
+    for pid, ms in measures.items():
+        divisions, items = 1, []
+        for i, m in enumerate(ms):
+            pos = end = last = 0
+            for el in m:
+                if el.tag == "attributes" and el.findtext("divisions"):
+                    divisions = int(el.findtext("divisions"))
+                dur = int(el.findtext("duration") or 0) * TPQ // divisions
+                if el.tag == "backup":
+                    pos -= dur
+                elif el.tag == "forward":
+                    pos += dur
+                elif el.tag == "note":
+                    if el.find("grace") is not None:
+                        continue
+                    if el.find("chord") is not None:
+                        items.append((i, last, el, dur))
+                        continue
+                    items.append((i, pos, el, dur))
+                    last, pos = pos, pos + dur
+                else:
+                    items.append((i, pos, el, 0))
+                end = max(end, pos)
+            if i == len(lengths):
+                lengths.append(end)
+            else:
+                lengths[i] = max(lengths[i], end)
+        walked[pid] = items
+    starts = np.concatenate([[0], np.cumsum(lengths)]).astype(int).tolist()
+
+    parts, tempos, fermatas = [], {}, {}
+    for info in root.findall("part-list/score-part"):
+        pid = info.get("id")
+        sound = info.findtext(".//instrument-sound") or ""
+        notes, marks, wedges = [], [], []
+        for i, pos, el, dur in walked[pid]:
+            t = starts[i] + pos
+            for s in el.iter("sound"):
+                if s.get("tempo"):
+                    tempos[t] = float(s.get("tempo"))
+            for d in el.iter("dynamics"):
+                if len(d) and d[0].tag in DYNAMICS:
+                    marks.append((t, DYNAMICS[d[0].tag]))
+            for w in el.iter("wedge"):
+                wedges.append((t, w.get("type")))
+            if el.tag != "note" or el.find("pitch") is None:
+                continue
+            if el.find(".//fermata") is not None:
+                fermatas[t] = max(dur, fermatas.get(t, 0))
+            midi = (12 * (int(el.findtext("pitch/octave")) + 1) + STEP[el.findtext("pitch/step")]
+                    + int(float(el.findtext("pitch/alter") or 0)))
+            tied = any(x.get("type") == "stop" for x in el.findall("tie"))
+            if tied and notes and notes[-1]["midi"] == midi and notes[-1]["end"] == t:
+                notes[-1]["end"] = t + dur
+                continue
+            lyric = el.find("lyric")
+            text = "".join(x.text or "" for x in lyric.findall("text")) if lyric is not None else ""
+            notes.append(dict(start=t, end=t + dur, midi=midi, text=text,
+                              syllabic=lyric.findtext("syllabic") if lyric is not None else None,
+                              bar=i + 1))
+        if sound.startswith("voice."):
+            genc, octave = VOICES.get(sound, (0, 0))
+            for n in notes:
+                n["midi"] += 12 * octave
+            parts.append(dict(name=sound[6:], genc=genc, notes=notes, marks=marks, wedges=wedges))
+    return parts, dict(sorted(tempos.items())), fermatas
+
+
+def set_lyrics(notes):
+    """Give each note the lyric OpenUtau expects. Returns bars that had to be guessed."""
+    def clean(s):
+        return re.sub(r"[^A-Za-z']", "", s).lower()
+
+    guessed, i, previous_end = [], 0, None
+    while i < len(notes):
+        n = notes[i]
+        if not n["text"]:
+            if previous_end == n["start"]:
+                n["lyric"] = "+~"                      # melisma
+            else:
+                n["lyric"] = "ooh"
+                guessed.append(n["bar"])
+        elif n["syllabic"] in ("begin", "middle"):
+            word, syllables, j = [n["text"]], [], i + 1
+            while j < len(notes):
+                m = notes[j]
+                if m["text"]:
+                    word.append(m["text"])
+                    syllables.append(j)
+                    if m["syllabic"] not in ("middle",):
+                        break
+                j += 1
+            n["lyric"] = clean("".join(word))
+            last = syllables[-1] if syllables else i
+            for k in range(i + 1, last + 1):
+                notes[k]["lyric"] = "+" if k in syllables else "+~"
+            i, previous_end = last + 1, notes[last]["end"]
+            continue
+        else:
+            word = clean(n["text"])
+            n["lyric"] = SPELLING.get(word, word) or "ooh"
+        previous_end, i = n["end"], i + 1
+    return guessed
+
+
+def run(*args):
+    r = subprocess.run([str(CLI), *map(str, args), "--prefs", "default"],
+                       capture_output=True, text=True, encoding="utf-8")
+    if r.returncode:
+        raise SystemExit(r.stderr[-3000:])
+    return json.loads(r.stdout)
+
+
+def tempo_map(tempos, fermatas):
+    """Tempo changes, with fermata notes held half as long again."""
+    def at(t):
+        return next((b for p, b in reversed(list(tempos.items())) if p <= t),
+                    next(iter(tempos.values()), 120))
+    out = dict(tempos)
+    out.setdefault(0, at(0))
+    for t, dur in fermatas.items():
+        out[t] = at(t) / 1.5
+        out.setdefault(t + dur, at(t + dur))
+    return sorted(out.items())
+
+
+def write_ustx(part, tempos, template, path):
+    project = copy.deepcopy(template)
+    project["bpm"] = tempos[0][1]
+    project["tempos"] = [dict(position=0 if t == 0 else t + LEAD_IN, bpm=b) for t, b in tempos]
+    voice = project["voice_parts"][0]
+    model = voice["notes"][0]
+    voice["position"] = 0
+    voice["notes"] = []
+    for n in part["notes"]:
+        note = copy.deepcopy(model)
+        note.update(position=n["start"] + LEAD_IN, duration=n["end"] - n["start"],
+                    tone=n["midi"], lyric=n["lyric"])
+        voice["notes"].append(note)
+    voice["duration"] = part["notes"][-1]["end"] + 2 * LEAD_IN
+    path.write_text(yaml.safe_dump(project, sort_keys=False, allow_unicode=True), encoding="utf-8")
+
+
+def make_template(out):
+    score = dict(bpm=100, singer=str(SINGER), phonemizer=PHONEMIZER, notes=[["la", "C4", "1/4"]])
+    (out / "template.json").write_text(json.dumps(score), encoding="utf-8")
+    run("ustx", out / "template.json", "--out", out / "template.ustx")
+    return yaml.safe_load((out / "template.ustx").read_text(encoding="utf-8-sig"))
+
+
+def seconds(tick, tempos):
+    total, last, bpm = 0.0, 0, tempos[0][1]
+    for t, b in tempos[1:]:
+        t += LEAD_IN
+        if t >= tick:
+            break
+        total += (t - last) / TPQ * 60 / bpm
+        last, bpm = t, b
+    return total + (tick - last) / TPQ * 60 / bpm
+
+
+def envelope(part, tempos, length, rate):
+    """Gain over time from dynamic marks and hairpins."""
+    marks = sorted(part["marks"]) or [(0, DYNAMICS["mf"])]
+    hairpins = [w[0] for w in sorted(part["wedges"])]
+    points = [(0.0, marks[0][1])]
+    level = marks[0][1]
+    for t, value in marks[1:]:
+        start = max((h for h in hairpins if t - 8 * TPQ <= h < t), default=t - TPQ // 4)
+        points += [(seconds(start + LEAD_IN, tempos), level), (seconds(t + LEAD_IN, tempos), value)]
+        level = value
+    x, y = zip(*points)
+    return np.interp(np.arange(length) / rate, x, y).astype(np.float32)
+
+
+def mix(parts, tempos, stems, rate, out):
+    length = max(map(len, stems))
+    voices = []
+    for part, s in zip(parts, stems):
+        s = np.pad(s, (0, length - len(s)))
+        active = s[np.abs(s) > 0.01]
+        s = s * (0.1 / np.sqrt(np.mean(active ** 2)))  # level the voices
+        voices.append(s * envelope(part, tempos, length, rate))
+    for lead, part in enumerate(parts):
+        total = sum(v * (1.0 if i == lead else BACKGROUND) for i, v in enumerate(voices))
+        total *= min(1.0, 0.95 / np.abs(total).max())
+        name = f"{lead + 1}-{part['name']}"
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "f32le", "-ar", str(rate),
+                        "-ac", "1", "-i", "-", "-b:a", "160k", str(out / f"{name}.mp3")],
+                       input=total.astype("<f4").tobytes(), check=True)
+        print(f"{name}.mp3  {length / rate:.0f} s")
+
+
+def main(score, out, check=False):
+    out = Path(out).resolve()
+    work = out / "work"
+    work.mkdir(parents=True, exist_ok=True)
+    xml = work / "score.musicxml"
+    subprocess.run([str(MUSESCORE), "-o", str(xml), str(Path(score).resolve())],
+                   check=True, capture_output=True)
+    parts, tempos, fermatas = read_score(xml)
+    tempos = tempo_map(tempos, fermatas)
+    template = make_template(work)
+    stems, rate = [], 44100
+    for part in parts:
+        name = part["name"]
+        guessed = set_lyrics(part["notes"])
+        ustx = work / f"{name}.ustx"
+        write_ustx(part, tempos, template, ustx)
+        print(f"{name}: {len(part['notes'])} notes, guessed lyrics in bars {sorted(set(guessed))}")
+        if check:
+            res = run("phonemize", ustx, "--singer", SINGER, "--allow-errors")
+            (work / f"{name}.phonemes.json").write_text(json.dumps(res, indent=1), encoding="utf-8")
+            continue
+        wav = work / f"{name}.wav"
+        run("render", ustx, "--singer", SINGER, "--out", wav, "--load-pitch", "untuned" if "--natural" in sys.argv else "none",
+            "--steps", 20, "--steps-variance", 40, "--steps-pitch", 10, "--seed", 1,
+            "--curve", f"genc={part['genc']}")
+        made = wav if wav.exists() else next(work.glob(f"{name}*.wav"))
+        with wave.open(str(made)) as w:
+            rate = w.getframerate()
+            stems.append(np.frombuffer(w.readframes(w.getnframes()), "<i2").astype(np.float32) / 32768)
+    if not check:
+        mix(parts, tempos, stems, rate, out)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1], sys.argv[2], "--check" in sys.argv)

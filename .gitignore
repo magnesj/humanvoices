@@ -1,0 +1,13 @@
+# Renderer and voice: large, and the voice is not to be redistributed on its own
+tools/
+
+# Copies of scores and the audio made from them (may be under copyright)
+output/
+*.mscz
+*.mscx
+*.musicxml
+*.mp3
+*.wav
+
+__pycache__/
+*.pyc

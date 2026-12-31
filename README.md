@@ -1,0 +1,41 @@
+# humanvoices
+
+Makes choir rehearsal tracks from a MuseScore 4 score: one MP3 per voice, singing the lyrics, with
+that voice in front and the others quieter behind it. Everything is rendered on your own PC.
+
+## Setup (Windows)
+
+Needs MuseScore 4, Python 3.13 and ffmpeg (on the PATH).
+
+1. `pip install -r requirements.txt`
+2. Download `OpenUtau-Chiaki-win-x64-Portable.zip` from
+   [OpenUtau-Chiaki 1.4.0](https://github.com/chiakich/OpenUtau-chiaki/releases/tag/v1.4.0)
+   (about 620 MB) and unzip it to `tools\ou\`, so that `tools\ou\current\OpenUtau.Cli.exe` exists.
+   Expected SHA-256: `e8599a54a44076b5ed879c0a8c410739bd8d69477363a2ffa3d5bb3c3a791c03`
+
+## Use
+
+```powershell
+python engine\sing.py "path\to\song.mscz" output\song-name
+```
+
+| Option | Effect |
+|---|---|
+| `--check` | read the score and check pronunciation without rendering |
+| `--natural` | livelier pitch, but some notes come out wrong, especially low ones |
+
+A four-minute song with five voices takes about 13 minutes on an RTX 3070.
+
+`python tests\check_song.py output\song-name` compares the sung pitch with the score.
+
+## Limits
+
+- English lyrics only.
+- Percussion parts and grace notes are left out; repeats and jumps are not expanded.
+- A tenor part is sung an octave lower than written, so write it in a plain treble clef.
+- MuseScore's Play button does not sing; `PLAN.md` explains why.
+
+## Credit
+
+Credit the voice when you share the tracks: "Vocal: CHiAKi (DiffSinger)".
+[Terms of the voice](https://chiaki.ch/en/character/chiaki#chiaki-terms).
