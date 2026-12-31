@@ -11,3 +11,7 @@ output/
 
 __pycache__/
 *.pyc
+
+# The public domain example is kept, score and audio
+!examples/**/*.mscz
+!examples/**/*.mp3

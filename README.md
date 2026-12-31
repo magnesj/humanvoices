@@ -31,6 +31,10 @@ Listen through before sharing: a few notes can come out wrong.
 
 `python tests\check_song.py output\song-name` compares the sung pitch with the score.
 
+## Example
+
+[`examples/tallis`](examples/tallis) has a public domain score and the four tracks made from it.
+
 ## Limits
 
 - English lyrics only.
