@@ -26,10 +26,13 @@ python engine\sing.py "path\to\song.mscz" output\song-name
 |---|---|
 | `--check` | read the score and check pronunciation without rendering |
 | `--exact` | every voice at exactly the written pitch: flatter, but with fewer wrong notes |
+| `--background N` | level of the other voices, 0.3 by default; lower puts the lead voice further in front |
+| `--tenor-up` | sing the tenor an octave up |
 
 A four-minute song with five voices takes about 13 minutes on an RTX 3070.
 
-By default the voice shapes the pitch itself, except for bass parts, which are sung as written.
+By default the voice shapes the pitch itself, except for bass and baritone parts, which are sung
+as written.
 Listen through before sharing: a few notes can come out wrong.
 
 `python tests\check_song.py output\song-name` compares the sung pitch with the score.
@@ -47,7 +50,8 @@ Listen through before sharing: a few notes can come out wrong.
 - MuseScore's Play button does not sing. A plugin cannot act as an instrument that receives lyrics,
   so the voices are rendered to audio files and played outside MuseScore.
 - There is no MuseScore plugin yet; run the script from a terminal.
-- Split shared soprano/alto or tenor/bass staves into one staff per voice first.
+- Split shared soprano/alto or tenor/bass staves into one staff per voice first. Where a part
+  divides, only the top note is sung, and the bars are listed.
 
 ## The voice
 

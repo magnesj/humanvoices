@@ -1,12 +1,12 @@
 """Sing a MuseScore score: one MP3 per voice, that voice in front of the others.
 
-usage: python engine/sing.py SCORE.mscz OUTDIR [--check] [--exact]
+usage: python engine/sing.py SCORE.mscz OUTDIR [--check] [--exact] [--background N] [--tenor-up]
 
-The voice shapes the pitch itself, which sounds lively but gets a few notes wrong. Bass parts
-are sung at exactly the written pitch, because that shaping fails on low notes. --exact does
-the same for every voice.
+The voice shapes the pitch itself, which sounds lively but gets a few notes wrong. Bass and
+baritone parts are sung at exactly the written pitch, because that shaping fails on low notes.
+--exact does the same for every voice.
 """
-import copy, json, re, subprocess, sys, wave
+import argparse, copy, json, re, subprocess, sys, wave
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -22,9 +22,12 @@ MUSESCORE = Path(r"C:\Program Files\MuseScore 4\bin\MuseScore4.exe")
 TPQ = 480                # ticks per quarter note
 LEAD_IN = 4 * TPQ        # silence before bar 1
 BACKGROUND = 0.3         # level of the other voices
+LOW_VOICES = ("bass", "baritone")    # always sung at the written pitch
 # Per voice, by MusicXML instrument sound: (gender curve, octave shift)
-VOICES = {"voice.tenor": (42, -1), "voice.bass": (100, 0)}
-SPELLING = {"dm": "dm[d ah m]", "dt": "dt[d ah t]", "hoo": "who", "ba": "ba[b aa]"}
+VOICES = {"voice.tenor": (42, -1), "voice.baritone": (100, 0), "voice.bass": (100, 0)}
+SPELLING = {"dm": "dm[d ah m]", "dt": "dt[d ah t]", "hoo": "who", "ba": "ba[b aa]",
+            "d": "duh", "g": "guh"}
+PERCUSSION = {"d", "g"}  # sung as written apart, even when the score joins them: "d-g"
 DYNAMICS = {"pp": 0.4, "p": 0.55, "mp": 0.7, "mf": 0.85, "f": 1.0, "ff": 1.15}
 STEP = dict(C=0, D=2, E=4, F=5, G=7, A=9, B=11)
 
@@ -61,6 +64,32 @@ def playback_order(measures):
                 done.add(i)
         i += 1
     return order
+
+
+def one_line(notes):
+    """One singer sings one note at a time: keep the top note wherever a part divides.
+
+    Returns the notes in time order and the bars where something was left out.
+    """
+    line, dropped = [], set()
+    for n in sorted(notes, key=lambda n: (n["start"], -n["midi"])):
+        if line and n["start"] == line[-1]["start"]:
+            dropped.add(n["bar"])
+            if not line[-1]["text"] and n["text"]:      # the words may be on the lower note
+                line[-1].update(text=n["text"], syllabic=n["syllabic"])
+            continue
+        if line and n["start"] < line[-1]["end"]:
+            dropped.add(line[-1]["bar"])
+            line[-1]["end"] = n["start"]
+        line.append(n)
+    joined = []
+    for n in line:
+        last = joined[-1] if joined else None
+        if n["tied"] and last and last["midi"] == n["midi"] and last["end"] == n["start"]:
+            last["end"] = n["end"]
+        else:
+            joined.append(n)
+    return joined, sorted(dropped)
 
 
 def read_score(path):
@@ -125,16 +154,13 @@ def read_score(path):
             midi = (12 * (int(el.findtext("pitch/octave")) + 1) + STEP[el.findtext("pitch/step")]
                     + int(float(el.findtext("pitch/alter") or 0)))
             tied = any(x.get("type") == "stop" for x in el.findall("tie"))
-            if tied and notes and notes[-1]["midi"] == midi and notes[-1]["end"] == t:
-                notes[-1]["end"] = t + dur
-                continue
             verses = el.findall("lyric")
             lyric = next((x for x in verses if x.get("number") == str(time)),
                          verses[0] if verses else None)
             text = "".join(x.text or "" for x in lyric.findall("text")) if lyric is not None else ""
             notes.append(dict(start=t, end=t + dur, midi=midi, text=text,
                               syllabic=lyric.findtext("syllabic") if lyric is not None else None,
-                              bar=i + 1))
+                              bar=i + 1, tied=tied))
         if sound.startswith("voice."):
             genc, octave = VOICES.get(sound, (0, 0))
             if any(measures[pid][i].find(".//clef/clef-octave-change") is not None
@@ -142,7 +168,15 @@ def read_score(path):
                 octave = 0      # the clef already says where it sounds
             for n in notes:
                 n["midi"] += 12 * octave
-            parts.append(dict(name=sound[6:], genc=genc, notes=notes, marks=marks, wedges=wedges))
+            notes, divided = one_line(notes)
+            if not notes:
+                continue
+            # Two parts of the same kind must not share file names.
+            name, same = sound[6:], sum(p["kind"] == sound[6:] for p in parts)
+            if same:
+                name = f"{name}-{same + 1}"
+            parts.append(dict(name=name, kind=sound[6:], genc=genc, notes=notes, marks=marks,
+                              wedges=wedges, divided=divided))
     return parts, dict(sorted(tempos.items())), fermatas
 
 
@@ -172,6 +206,14 @@ def set_lyrics(notes):
                 j += 1
             n["lyric"] = clean("".join(word))
             last = syllables[-1] if syllables else i
+            if all(clean(w) in PERCUSSION for w in word):
+                for k in [i, *syllables]:
+                    notes[k]["lyric"] = SPELLING[clean(notes[k]["text"])]
+                for k in range(i + 1, last):
+                    if k not in syllables:
+                        notes[k]["lyric"] = "+~"
+                i, previous_end = last + 1, notes[last]["end"]
+                continue
             for k in range(i + 1, last + 1):
                 notes[k]["lyric"] = "+" if k in syllables else "+~"
             i, previous_end = last + 1, notes[last]["end"]
@@ -253,7 +295,7 @@ def envelope(part, tempos, length, rate):
     return np.interp(np.arange(length) / rate, x, y).astype(np.float32)
 
 
-def mix(parts, tempos, stems, rate, out):
+def mix(parts, tempos, stems, rate, out, background=BACKGROUND):
     length = max(map(len, stems))
     voices = []
     for part, s in zip(parts, stems):
@@ -262,7 +304,7 @@ def mix(parts, tempos, stems, rate, out):
         s = s * (0.1 / np.sqrt(np.mean(active ** 2)))  # level the voices
         voices.append(s * envelope(part, tempos, length, rate))
     for lead, part in enumerate(parts):
-        total = sum(v * (1.0 if i == lead else BACKGROUND) for i, v in enumerate(voices))
+        total = sum(v * (1.0 if i == lead else background) for i, v in enumerate(voices))
         total *= min(1.0, 0.95 / np.abs(total).max())
         name = f"{lead + 1}-{part['name']}"
         subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "f32le", "-ar", str(rate),
@@ -271,7 +313,7 @@ def mix(parts, tempos, stems, rate, out):
         print(f"{name}.mp3  {length / rate:.0f} s")
 
 
-def main(score, out, check=False):
+def main(score, out, check=False, exact=False, background=BACKGROUND, tenor_up=False):
     out = Path(out).resolve()
     work = out / "work"
     work.mkdir(parents=True, exist_ok=True)
@@ -281,19 +323,28 @@ def main(score, out, check=False):
     parts, tempos, fermatas = read_score(xml)
     tempos = tempo_map(tempos, fermatas)
     template = make_template(work)
+    shifts = {p["name"]: 12 for p in parts if tenor_up and p["kind"] == "tenor"}
+    (work / "shifts.json").write_text(json.dumps(shifts), encoding="utf-8")  # for check_song.py
     stems, rate = [], 44100
     for part in parts:
         name = part["name"]
+        for n in part["notes"]:
+            n["midi"] += shifts.get(name, 0)
         guessed = set_lyrics(part["notes"])
         ustx = work / f"{name}.ustx"
         write_ustx(part, tempos, template, ustx)
         print(f"{name}: {len(part['notes'])} notes, guessed lyrics in bars {sorted(set(guessed))}")
+        if part["divided"]:
+            print(f"  ! only the top note is sung in bars {part['divided']}. "
+                  "If two parts share this staff, split it first.")
         if check:
             res = run("phonemize", ustx, "--singer", SINGER, "--allow-errors")
             (work / f"{name}.phonemes.json").write_text(json.dumps(res, indent=1), encoding="utf-8")
             continue
         wav = work / f"{name}.wav"
-        run("render", ustx, "--singer", SINGER, "--out", wav, "--load-pitch", "none" if name == "bass" or "--exact" in sys.argv else "untuned",
+        written = exact or part["kind"] in LOW_VOICES
+        run("render", ustx, "--singer", SINGER, "--out", wav,
+            "--load-pitch", "none" if written else "untuned",
             "--steps", 20, "--steps-variance", 40, "--steps-pitch", 10, "--seed", 1,
             "--curve", f"genc={part['genc']}")
         made = wav if wav.exists() else next(work.glob(f"{name}*.wav"))
@@ -301,8 +352,16 @@ def main(score, out, check=False):
             rate = w.getframerate()
             stems.append(np.frombuffer(w.readframes(w.getnframes()), "<i2").astype(np.float32) / 32768)
     if not check:
-        mix(parts, tempos, stems, rate, out)
+        mix(parts, tempos, stems, rate, out, background)
 
 
 if __name__ == "__main__":
-    main(sys.argv[1], sys.argv[2], "--check" in sys.argv)
+    args = argparse.ArgumentParser(description="One sung rehearsal track per voice.")
+    args.add_argument("score")
+    args.add_argument("out")
+    args.add_argument("--check", action="store_true", help="read and check, without rendering")
+    args.add_argument("--exact", action="store_true", help="every voice at the written pitch")
+    args.add_argument("--background", type=float, default=BACKGROUND,
+                      help="level of the other voices (default %(default)s)")
+    args.add_argument("--tenor-up", action="store_true", help="sing the tenor an octave up")
+    main(**vars(args.parse_args()))

@@ -1,5 +1,5 @@
 """Compare sung and written pitch for every longer note: python tests/check_song.py OUTDIR"""
-import sys, wave
+import json, sys, wave
 from pathlib import Path
 import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "engine"))
@@ -8,6 +8,8 @@ import sing
 work = Path(sys.argv[1]).resolve() / "work"
 parts, tempos, fermatas = sing.read_score(work / "score.musicxml")
 tempos = sing.tempo_map(tempos, fermatas)
+shifts = work / "shifts.json"      # voices sung away from the written octave
+shifts = json.loads(shifts.read_text(encoding="utf-8")) if shifts.exists() else {}
 
 def f0(x, rate):
     lo, hi, n = int(rate / 1100), int(rate / 60), len(x) - int(rate / 60)
@@ -31,7 +33,7 @@ for p in [q for q in parts if q["name"] == sys.argv[2]] if len(sys.argv) > 2 els
         for k in (0.45, 0.6, 0.75):
             i = int((a + (b - a) * k) * rate)
             v = f0(x[i:i + int(0.08 * rate)], rate) if i + rate // 10 < len(x) else None
-            if v: errs.append(69 + 12 * np.log2(v / 440) - n["midi"])
+            if v: errs.append(69 + 12 * np.log2(v / 440) - n["midi"] - shifts.get(p["name"], 0))
         if not errs: continue
         total += 1
         e = float(np.median(errs))
