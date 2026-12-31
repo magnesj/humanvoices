@@ -1,9 +1,10 @@
 """Sing a MuseScore score: one MP3 per voice, that voice in front of the others.
 
-usage: python engine/sing.py SCORE.mscz OUTDIR [--check] [--natural]
+usage: python engine/sing.py SCORE.mscz OUTDIR [--check] [--exact]
 
-By default the written pitches are sung exactly. --natural lets the voice shape the pitch,
-which sounds livelier but gets some notes wrong, especially low ones.
+The voice shapes the pitch itself, which sounds lively but gets a few notes wrong. Bass parts
+are sung at exactly the written pitch, because that shaping fails on low notes. --exact does
+the same for every voice.
 """
 import copy, json, re, subprocess, sys, wave
 import xml.etree.ElementTree as ET
@@ -26,6 +27,40 @@ VOICES = {"voice.tenor": (42, -1), "voice.bass": (100, 0)}
 SPELLING = {"dm": "dm[d ah m]", "dt": "dt[d ah t]", "hoo": "who", "ba": "ba[b aa]"}
 DYNAMICS = {"pp": 0.4, "p": 0.55, "mp": 0.7, "mf": 0.85, "f": 1.0, "ff": 1.15}
 STEP = dict(C=0, D=2, E=4, F=5, G=7, A=9, B=11)
+
+
+def playback_order(measures):
+    """Bar indices as played, with repeats and endings, and which time each bar is heard."""
+    forward, backward, endings = set(), {}, {}
+    for ms in measures.values():
+        open_ending = None
+        for i, m in enumerate(ms):
+            for b in m.findall("barline"):
+                r, e = b.find("repeat"), b.find("ending")
+                if r is not None and r.get("direction") == "forward":
+                    forward.add(i)
+                elif r is not None:
+                    backward[i] = int(r.get("times") or 2)
+                if e is not None and e.get("type") == "start":
+                    open_ending = {int(x) for x in re.findall(r"\d+", e.get("number"))}
+                if open_ending:
+                    endings[i] = open_ending
+                if e is not None and e.get("type") != "start":
+                    open_ending = None
+    count = max(map(len, measures.values()))
+    order, i, start, time, done = [], 0, 0, 1, set()
+    while i < count:
+        if i in forward and i != start:
+            start, time = i, 1
+        if i not in endings or time in endings[i]:
+            order.append((i, time))
+            if i in backward and i not in done:
+                if time < backward[i]:
+                    i, time = start, time + 1
+                    continue
+                done.add(i)
+        i += 1
+    return order
 
 
 def read_score(path):
@@ -61,15 +96,20 @@ def read_score(path):
             else:
                 lengths[i] = max(lengths[i], end)
         walked[pid] = items
-    starts = np.concatenate([[0], np.cumsum(lengths)]).astype(int).tolist()
+    order = playback_order(measures)
+    starts = np.concatenate([[0], np.cumsum([lengths[i] for i, _ in order])]).astype(int).tolist()
 
     parts, tempos, fermatas = [], {}, {}
     for info in root.findall("part-list/score-part"):
         pid = info.get("id")
         sound = info.findtext(".//instrument-sound") or ""
         notes, marks, wedges = [], [], []
+        bars = {}
         for i, pos, el, dur in walked[pid]:
-            t = starts[i] + pos
+            bars.setdefault(i, []).append((pos, el, dur))
+        played = [(starts[k] + pos, i, time, el, dur)
+                  for k, (i, time) in enumerate(order) for pos, el, dur in bars.get(i, [])]
+        for t, i, time, el, dur in played:
             for s in el.iter("sound"):
                 if s.get("tempo"):
                     tempos[t] = float(s.get("tempo"))
@@ -88,13 +128,18 @@ def read_score(path):
             if tied and notes and notes[-1]["midi"] == midi and notes[-1]["end"] == t:
                 notes[-1]["end"] = t + dur
                 continue
-            lyric = el.find("lyric")
+            verses = el.findall("lyric")
+            lyric = next((x for x in verses if x.get("number") == str(time)),
+                         verses[0] if verses else None)
             text = "".join(x.text or "" for x in lyric.findall("text")) if lyric is not None else ""
             notes.append(dict(start=t, end=t + dur, midi=midi, text=text,
                               syllabic=lyric.findtext("syllabic") if lyric is not None else None,
                               bar=i + 1))
         if sound.startswith("voice."):
             genc, octave = VOICES.get(sound, (0, 0))
+            if any(measures[pid][i].find(".//clef/clef-octave-change") is not None
+                   for i in range(len(measures[pid]))):
+                octave = 0      # the clef already says where it sounds
             for n in notes:
                 n["midi"] += 12 * octave
             parts.append(dict(name=sound[6:], genc=genc, notes=notes, marks=marks, wedges=wedges))
@@ -248,7 +293,7 @@ def main(score, out, check=False):
             (work / f"{name}.phonemes.json").write_text(json.dumps(res, indent=1), encoding="utf-8")
             continue
         wav = work / f"{name}.wav"
-        run("render", ustx, "--singer", SINGER, "--out", wav, "--load-pitch", "untuned" if "--natural" in sys.argv else "none",
+        run("render", ustx, "--singer", SINGER, "--out", wav, "--load-pitch", "none" if name == "bass" or "--exact" in sys.argv else "untuned",
             "--steps", 20, "--steps-variance", 40, "--steps-pitch", 10, "--seed", 1,
             "--curve", f"genc={part['genc']}")
         made = wav if wav.exists() else next(work.glob(f"{name}*.wav"))

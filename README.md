@@ -22,17 +22,21 @@ python engine\sing.py "path\to\song.mscz" output\song-name
 | Option | Effect |
 |---|---|
 | `--check` | read the score and check pronunciation without rendering |
-| `--natural` | livelier pitch, but some notes come out wrong, especially low ones |
+| `--exact` | every voice at exactly the written pitch: flatter, but with fewer wrong notes |
 
 A four-minute song with five voices takes about 13 minutes on an RTX 3070.
+
+By default the voice shapes the pitch itself, except for bass parts, which are sung as written.
+Listen through before sharing: a few notes can come out wrong.
 
 `python tests\check_song.py output\song-name` compares the sung pitch with the score.
 
 ## Limits
 
 - English lyrics only.
-- Percussion parts and grace notes are left out; repeats and jumps are not expanded.
-- A tenor part is sung an octave lower than written, so write it in a plain treble clef.
+- Repeats and endings are followed; D.C., D.S. and codas are not.
+- Percussion parts and grace notes are left out.
+- A tenor part in a plain treble clef is sung an octave lower than written.
 - MuseScore's Play button does not sing; `PLAN.md` explains why.
 
 ## Credit
