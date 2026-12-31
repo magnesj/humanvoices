@@ -44,7 +44,18 @@ Listen through before sharing: a few notes can come out wrong.
 - Repeats and endings are followed; D.C., D.S. and codas are not.
 - Percussion parts and grace notes are left out.
 - A tenor part in a plain treble clef is sung an octave lower than written.
-- MuseScore's Play button does not sing; `PLAN.md` explains why.
+- MuseScore's Play button does not sing. A plugin cannot act as an instrument that receives lyrics,
+  so the voices are rendered to audio files and played outside MuseScore.
+- There is no MuseScore plugin yet; run the script from a terminal.
+- Split shared soprano/alto or tenor/bass staves into one staff per voice first.
+
+## The voice
+
+All parts are sung by CHiAKi, one female voice; the male sound comes from its gender setting. The
+recommended range is C3-G5, and G#2-B2 is usable. Bass lines that go lower may sound off pitch.
+
+The renderer, [OpenUtau-Chiaki](https://github.com/chiakich/OpenUtau-chiaki), is a young project
+with few users.
 
 ## Credit
 
