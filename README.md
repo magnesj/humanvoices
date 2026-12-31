@@ -3,6 +3,9 @@
 Makes choir rehearsal tracks from a MuseScore 4 score: one MP3 per voice, singing the lyrics, with
 that voice in front and the others quieter behind it. Everything is rendered on your own PC.
 
+If the song is only a PDF, [pdf2musescore](https://github.com/magnesj/pdf2musescore) can turn it into
+a MuseScore score first.
+
 ## Setup (Windows)
 
 Needs MuseScore 4, Python 3.13 and ffmpeg (on the PATH).

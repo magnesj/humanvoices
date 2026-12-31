@@ -10,7 +10,7 @@ The typesetter placed it in the public domain.
 | File | What it is |
 |---|---|
 | `tallis-if-ye-love-me.pdf` | The source PDF, with the piano reduction on page 2 removed |
-| `tallis-if-ye-love-me.mscz` | Made from that PDF with `pdf2mscz`, then corrected: "He may" is two words, and the tempo of 70 from the source is added |
+| `tallis-if-ye-love-me.mscz` | Made from that PDF with `pdf2mscz` from [pdf2musescore](https://github.com/magnesj/pdf2musescore), then corrected: "He may" is two words, and the tempo of 70 from the source is added |
 | `1-soprano.mp3` to `4-bass.mp3` | Rehearsal tracks made from the score, each with that voice in front |
 
 Vocal: CHiAKi (DiffSinger). [Terms of the voice](https://chiaki.ch/en/character/chiaki#chiaki-terms).
