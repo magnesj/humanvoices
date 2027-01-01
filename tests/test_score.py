@@ -39,3 +39,25 @@ def test_two_parts_of_a_kind_get_their_own_names(tmp_path):
                    + part.format(1) + part.format(2) + "</score-partwise>", encoding="utf-8")
     parts, _, _ = sing.read_score(xml)
     assert [(p["name"], p["genc"]) for p in parts] == [("baritone", 100), ("baritone-2", 100)]
+
+
+def score(tmp_path, name, sound, clef):
+    xml = tmp_path / "b.musicxml"
+    xml.write_text(
+        f'<score-partwise><part-list><score-part id="P1"><part-name>{name}</part-name>'
+        f'<score-instrument><instrument-sound>{sound}</instrument-sound></score-instrument>'
+        '</score-part></part-list><part id="P1"><measure><attributes><divisions>1</divisions>'
+        f'<clef><sign>{clef}</sign></clef></attributes><note><pitch><step>C</step><octave>4</octave>'
+        '</pitch><duration>1</duration></note></measure></part></score-partwise>', encoding="utf-8")
+    return sing.read_score(xml)[0]
+
+
+def test_the_part_name_tells_the_voice_when_the_instrument_does_not(tmp_path):
+    assert [p["name"] for p in score(tmp_path, "Alt", "keyboard.piano", "G")] == ["alto"]
+    assert [p["name"] for p in score(tmp_path, "A", "voice.soprano", "G")] == ["alto"]
+    assert score(tmp_path, "Piano", "keyboard.piano", "G") == []
+
+
+def test_only_a_tenor_in_treble_clef_sounds_an_octave_lower(tmp_path):
+    assert score(tmp_path, "Tenor", "voice.tenor", "G")[0]["notes"][0]["midi"] == 48
+    assert score(tmp_path, "Tenor", "voice.tenor", "F")[0]["notes"][0]["midi"] == 60

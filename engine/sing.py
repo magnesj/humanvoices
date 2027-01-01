@@ -30,6 +30,11 @@ SPELLING = {"dm": "dm[d ah m]", "dt": "dt[d ah t]", "hoo": "who", "ba": "ba[b aa
 PERCUSSION = {"d", "g"}  # sung as written apart, even when the score joins them: "d-g"
 DYNAMICS = {"pp": 0.4, "p": 0.55, "mp": 0.7, "mf": 0.85, "f": 1.0, "ff": 1.15}
 STEP = dict(C=0, D=2, E=4, F=5, G=7, A=9, B=11)
+# Part names that name a voice. They count for more than the instrument, which is wrong or
+# missing after a staff has been split or a score has been set to play on piano.
+PART_NAMES = {"solo": ("solo", "solist"), "soprano": ("s", "sop", "sopr", "sopran", "soprano"), "alto": ("a", "alt", "alto"),
+              "tenor": ("t", "ten", "tenor"), "baritone": ("bar", "bari", "baritone", "baryton"),
+              "bass": ("b", "bas", "bass")}
 
 
 def playback_order(measures):
@@ -92,19 +97,33 @@ def one_line(notes):
     return joined, sorted(dropped)
 
 
+def voice_kind(name, sound):
+    """Which voice a part is, or None for an instrument."""
+    words = re.findall(r"[a-z]+", name.lower())
+    for kind, names in PART_NAMES.items():
+        if len(words) == 1 and words[0] in names:
+            return kind
+    return sound[6:] if sound.startswith("voice.") else None
+
+
 def read_score(path):
     """Return (parts, tempos, fermatas). Times are in ticks from bar 1."""
     root = ET.parse(path).getroot()
     measures = {p.get("id"): p.findall("measure") for p in root.findall("part")}
-    walked, lengths = {}, []
+    walked, lengths, plain_treble = {}, [], set()
     for pid, ms in measures.items():
-        divisions, items = 1, []
+        divisions, items, clefs = 1, [], {}
         for i, m in enumerate(ms):
             pos = end = last = 0
             for el in m:
                 if el.tag == "attributes" and el.findtext("divisions"):
                     divisions = int(el.findtext("divisions"))
                 dur = int(el.findtext("duration") or 0) * TPQ // divisions
+                for clef in el.findall("clef"):
+                    clefs[clef.get("number", "1")] = (clef.findtext("sign") == "G"
+                                                      and clef.find("clef-octave-change") is None)
+                if el.tag == "note" and clefs.get(el.findtext("staff") or "1"):
+                    plain_treble.add(el)
                 if el.tag == "backup":
                     pos -= dur
                 elif el.tag == "forward":
@@ -132,6 +151,8 @@ def read_score(path):
     for info in root.findall("part-list/score-part"):
         pid = info.get("id")
         sound = info.findtext(".//instrument-sound") or ""
+        kind = voice_kind(info.findtext("part-name") or "", sound)
+        genc, octave = VOICES.get(f"voice.{kind}", (0, 0))
         notes, marks, wedges = [], [], []
         bars = {}
         for i, pos, el, dur in walked[pid]:
@@ -153,6 +174,8 @@ def read_score(path):
                 fermatas[t] = max(dur, fermatas.get(t, 0))
             midi = (12 * (int(el.findtext("pitch/octave")) + 1) + STEP[el.findtext("pitch/step")]
                     + int(float(el.findtext("pitch/alter") or 0)))
+            if el in plain_treble:      # a tenor written an octave above where it sounds
+                midi += 12 * octave
             tied = any(x.get("type") == "stop" for x in el.findall("tie"))
             verses = el.findall("lyric")
             lyric = next((x for x in verses if x.get("number") == str(time)),
@@ -161,21 +184,15 @@ def read_score(path):
             notes.append(dict(start=t, end=t + dur, midi=midi, text=text,
                               syllabic=lyric.findtext("syllabic") if lyric is not None else None,
                               bar=i + 1, tied=tied))
-        if sound.startswith("voice."):
-            genc, octave = VOICES.get(sound, (0, 0))
-            if any(measures[pid][i].find(".//clef/clef-octave-change") is not None
-                   for i in range(len(measures[pid]))):
-                octave = 0      # the clef already says where it sounds
-            for n in notes:
-                n["midi"] += 12 * octave
+        if kind:
             notes, divided = one_line(notes)
             if not notes:
                 continue
             # Two parts of the same kind must not share file names.
-            name, same = sound[6:], sum(p["kind"] == sound[6:] for p in parts)
+            name, same = kind, sum(p["kind"] == kind for p in parts)
             if same:
                 name = f"{name}-{same + 1}"
-            parts.append(dict(name=name, kind=sound[6:], genc=genc, notes=notes, marks=marks,
+            parts.append(dict(name=name, kind=kind, genc=genc, notes=notes, marks=marks,
                               wedges=wedges, divided=divided))
     return parts, dict(sorted(tempos.items())), fermatas
 

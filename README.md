@@ -47,6 +47,7 @@ Listen through before sharing: a few notes can come out wrong.
 - Repeats and endings are followed; D.C., D.S. and codas are not.
 - Percussion parts and grace notes are left out.
 - A tenor part in a plain treble clef is sung an octave lower than written.
+- The part name ("Alt", "Tenor", "B") says which voice a part is; without such a name, the instrument does.
 - MuseScore's Play button does not sing. A plugin cannot act as an instrument that receives lyrics,
   so the voices are rendered to audio files and played outside MuseScore.
 - There is no MuseScore plugin yet; run the script from a terminal.
