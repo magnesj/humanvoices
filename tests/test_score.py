@@ -1,6 +1,7 @@
 """Reading a score, without rendering: python -m pytest tests/test_score.py"""
 import sys
 from pathlib import Path
+from xml.etree import ElementTree
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "engine"))
 import sing
 
@@ -61,3 +62,31 @@ def test_the_part_name_tells_the_voice_when_the_instrument_does_not(tmp_path):
 def test_only_a_tenor_in_treble_clef_sounds_an_octave_lower(tmp_path):
     assert score(tmp_path, "Tenor", "voice.tenor", "G")[0]["notes"][0]["midi"] == 48
     assert score(tmp_path, "Tenor", "voice.tenor", "F")[0]["notes"][0]["midi"] == 60
+
+
+def bars(*marks):
+    return {"P1": [ElementTree.fromstring(f"<measure>{m}</measure>") for m in marks]}
+
+
+def test_dal_segno_skips_to_the_second_ending():
+    first = '<barline location="left"><ending number="1" type="start"/></barline>'
+    back = '<barline><ending number="1" type="stop"/><repeat direction="backward"/></barline>'
+    second = ('<barline location="left"><ending number="2" type="start"/></barline>'
+              '<barline><ending number="2" type="discontinue"/></barline>')
+    # an intro with two endings, then segno, "to coda", D.S. and the coda
+    song = bars("", first + back, second, '<sound segno="s"/>', '<sound tocoda="c"/>',
+                '<sound dalsegno="s"/>', '<sound coda="c"/>')
+
+    assert [i for i, _ in sing.playback_order(song)] == [0, 1, 0, 2, 3, 4, 5, 3, 4, 6]
+
+
+def test_da_capo_al_fine():
+    song = bars("", '<sound fine="yes"/>', '<sound dacapo="yes"/>')
+
+    assert [i for i, _ in sing.playback_order(song)] == [0, 1, 2, 0, 1]
+
+
+def test_the_first_time_counts_again_after_a_repeat():
+    song = bars('<barline><repeat direction="backward"/></barline>', "")
+
+    assert sing.playback_order(song) == [(0, 1), (0, 2), (1, 1)]

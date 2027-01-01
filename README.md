@@ -44,7 +44,8 @@ Listen through before sharing: a few notes can come out wrong.
 ## Limits
 
 - English lyrics only.
-- Repeats and endings are followed; D.C., D.S. and codas are not.
+- Repeats, endings, D.C., D.S., codas and "fine" are followed. A "tacet first time" note is not:
+  every voice sings each time.
 - Percussion parts and grace notes are left out.
 - A tenor part in a plain treble clef is sung an octave lower than written.
 - The part name ("Alt", "Tenor", "B") says which voice a part is; without such a name, the instrument does.

@@ -38,11 +38,20 @@ PART_NAMES = {"solo": ("solo", "solist"), "soprano": ("s", "sop", "sopr", "sopra
 
 
 def playback_order(measures):
-    """Bar indices as played, with repeats and endings, and which time each bar is heard."""
+    """Bar indices as played, and which time each bar is heard.
+
+    Follows repeats, endings, D.C., D.S., "to coda" and "fine". After a D.C. or D.S. the repeats
+    are not taken again, and only the last ending is played.
+    """
     forward, backward, endings = set(), {}, {}
+    marks = {key: {} for key in ("segno", "coda", "dalsegno", "dacapo", "tocoda", "fine")}
     for ms in measures.values():
         open_ending = None
         for i, m in enumerate(ms):
+            for sound in m.iter("sound"):
+                for key, found in marks.items():
+                    if sound.get(key):
+                        found[i] = sound.get(key)
             for b in m.findall("barline"):
                 r, e = b.find("repeat"), b.find("ending")
                 if r is not None and r.get("direction") == "forward":
@@ -56,17 +65,41 @@ def playback_order(measures):
                 if e is not None and e.get("type") != "start":
                     open_ending = None
     count = max(map(len, measures.values()))
+    final = {}                          # per ending bar: the last ending of its group
+    for i in range(count):
+        if i in endings and i not in final:
+            group = [i]
+            while group[-1] + 1 in endings:
+                group.append(group[-1] + 1)
+            final.update(dict.fromkeys(group, max(max(endings[k]) for k in group)))
+    segno = {name: i for i, name in marks["segno"].items()}
+    coda = {name: i for i, name in marks["coda"].items()}
     order, i, start, time, done = [], 0, 0, 1, set()
+    repeated, jumped = None, False      # the latest repeat bar taken; whether D.C./D.S. is done
     while i < count:
-        if i in forward and i != start:
-            start, time = i, 1
-        if i not in endings or time in endings[i]:
-            order.append((i, time))
-            if i in backward and i not in done:
-                if time < backward[i]:
-                    i, time = start, time + 1
-                    continue
-                done.add(i)
+        if not jumped:
+            if i in forward and i != start:
+                start, time = i, 1
+            elif repeated is not None and i > repeated and i not in endings:
+                start, time, repeated = i, 1, None      # past a finished repeat
+        if i in endings and (final[i] if jumped else time) not in endings[i]:
+            i += 1
+            continue
+        order.append((i, time))
+        if jumped and i in marks["fine"]:
+            break
+        if jumped and marks["tocoda"].get(i) in coda:
+            i = coda[marks["tocoda"][i]]
+            continue
+        if not jumped and i in backward and i not in done:
+            if time < backward[i]:
+                repeated, i, time = i, start, time + 1
+                continue
+            done.add(i)
+        if not jumped and (i in marks["dacapo"] or marks["dalsegno"].get(i) in segno):
+            i = 0 if i in marks["dacapo"] else segno[marks["dalsegno"][i]]
+            jumped, time = True, 2                      # the second verse, if there is one
+            continue
         i += 1
     return order
 
